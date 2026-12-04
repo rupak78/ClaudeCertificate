@@ -292,7 +292,7 @@ The client engine needs `ANTHROPIC_API_KEY` (the Claude Code login does **not** 
 | Model calls | 1 or more (4 turns in my test run) | Exactly 1 |
 | Facts reach the model by | The prompt, plus optional tool calls to `triage-sim` | The prompt only (code already fetched them) |
 | Skill | Loaded as a plugin, on demand | You read `SKILL.md` and use it as the system prompt |
-| Structured output | SDK `output_format` | Forced `record_explanation` tool call (never executed) |
+| Structured output | SDK `output_format` | `output_config` JSON schema (reply text is JSON) |
 | Hooks, permissions, MCP | Provided by the harness | Not needed: no tools run |
 | Output check and fallback | `validate_explanation` + fallback | Same code |
 | Code size (non-comment lines) | 125 | 94 |

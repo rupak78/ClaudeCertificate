@@ -1,6 +1,7 @@
-﻿"""Client-SDK engine tests. The Anthropic client is faked: no key, no network."""
+"""Client-SDK engine tests. The Anthropic client is faked: no key, no network."""
 
 import asyncio
+import json
 from types import SimpleNamespace as NS
 
 import pytest
@@ -13,8 +14,8 @@ def fake_client(output, calls):
     class Messages:
         async def create(self, **kw):
             calls.append(kw)
-            block = NS(type="tool_use", input=output) if output is not None else NS(type="text", text="hi")
-            return NS(content=[block], usage=NS(input_tokens=1000, output_tokens=200), stop_reason="tool_use")
+            block = NS(type="text", text=json.dumps(output) if output is not None else "not json")
+            return NS(content=[block], usage=NS(input_tokens=1000, output_tokens=200), stop_reason="end_turn")
     return NS(messages=Messages())
 
 
@@ -22,12 +23,12 @@ GOOD = {"severity": "medium", "route": "diagnostic_only", "route_reason": "r", "
         "confidence": "high", "confidence_why": "w", "uncertainties": []}
 
 
-def test_single_call_forced_tool_and_skill_as_system_prompt():
+def test_single_call_json_schema_and_skill_as_system_prompt():
     calls = []
     r = asyncio.run(ch.run_client("facts", model="m-x", client=fake_client(GOOD, calls)))
     assert len(calls) == 1                                   # one call, no loop
     kw = calls[0]
-    assert kw["model"] == "m-x" and kw["tool_choice"] == {"type": "tool", "name": "record_explanation"}
+    assert kw["model"] == "m-x" and "tool_choice" not in kw and "tools" not in kw   # forced tool_choice is rejected by some models\n    assert kw["output_config"]["format"]["type"] == "json_schema"
     assert "route_reason" in kw["system"] and not kw["system"].startswith("---") and "name: triage-playbook" not in kw["system"]
     assert r["output"] == GOOD and r["meta"]["usage"] == {"input_tokens": 1000, "output_tokens": 200}
     assert r["meta"]["num_turns"] == 1 and r["meta"]["is_error"] is False
@@ -50,7 +51,7 @@ def test_cost_estimate_needs_prices(monkeypatch):
     assert r["meta"]["total_cost_usd"] == pytest.approx(0.006)
 
 
-def test_no_tool_use_is_an_error_result():
+def test_invalid_json_is_an_error_result():
     r = asyncio.run(ch.run_client("p", client=fake_client(None, [])))
     assert r["output"] is None and r["meta"]["is_error"]
 

@@ -5,14 +5,16 @@ Compare with agent_harness.py (Claude Agent SDK):
   * There is no agentic loop either. One request, one response. The facts were already
     fetched by code (pattern summary + route) and are put straight into the prompt.
   * The skill text is used as the system prompt (we read SKILL.md ourselves).
-  * Structured output: we force the model to "call" a tool named record_explanation, whose
-    input schema is our JSON schema. We never execute it; its arguments ARE the answer.
+  * Structured output: output_config={"format": {"type": "json_schema", ...}} makes the reply text
+    valid JSON matching our schema. (Forcing tool_choice is NOT supported on every model: it
+    returned a 400 on yours, so we do not use it.)
 
 Needs ANTHROPIC_API_KEY. The Claude Code login does not work for this SDK.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -23,12 +25,6 @@ LAB = Path(__file__).resolve().parent
 SKILL_FILE = LAB / ".claude" / "skills" / "triage-playbook" / "SKILL.md"
 DEFAULT_MODEL = "claude-sonnet-5-5"  # override with --model or TRIAGE_MODEL
 MAX_TOKENS = 1500
-
-TOOL = {
-    "name": "record_explanation",
-    "description": "Record the triage explanation. Echo severity and route exactly as given.",
-    "input_schema": OUTPUT_SCHEMA,
-}
 
 
 class MissingApiKey(RuntimeError):
@@ -47,7 +43,7 @@ def system_prompt() -> str:
     return (
         "You are the Triage explainer in an incident pipeline. Code has already computed severity "
         "and route; they are final facts. Never change them and never suppress an alert. "
-        "Return the answer by calling record_explanation, and echo severity and route exactly.\n\n"
+        "Reply with JSON only, and echo severity and route exactly as given.\n\n"
         "## Playbook\n" + skill_text()
     )
 
@@ -95,16 +91,19 @@ async def run_client(prompt: str, model: str | None = None, price_in: float | No
         max_tokens=MAX_TOKENS,
         system=system_prompt(),
         messages=[{"role": "user", "content": prompt}],
-        tools=[TOOL],
-        tool_choice={"type": "tool", "name": TOOL["name"]},  # force the structured answer
+        output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
     )
-    output = next((b.input for b in resp.content if getattr(b, "type", None) == "tool_use"), None)
+    text = "".join(getattr(b, "text", "") for b in resp.content if getattr(b, "type", None) == "text")
+    try:
+        output = json.loads(text)
+    except ValueError:  # includes empty text; validate_explanation then rejects None
+        output = None
     usage = {"input_tokens": resp.usage.input_tokens, "output_tokens": resp.usage.output_tokens}
     return {
         "output": output,
         "meta": {
             "is_error": output is None,
-            "subtype": "success" if output is not None else "no_tool_use",
+            "subtype": "success" if output is not None else "invalid_json",
             "num_turns": 1,
             "model_calls": 1,
             "model": model,
