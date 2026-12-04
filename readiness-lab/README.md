@@ -59,11 +59,11 @@ The first time, Claude Code asks whether you trust this folder. Say yes, or the 
 **What it is.** A Python script Claude Code runs before every `Bash`, `Write`, `Edit` and `MultiEdit` call. It reads the pending call as JSON on stdin and answers by exit code: `0` allows it, `2` blocks it and sends the stderr message back to Claude.
 
 It blocks:
-- `rm` with both recursive and force flags (`rm -rf`, `rm -fr`, `rm -r -f`, `sudo rm -rf ...`)
+- `rm` with both recursive and force flags (`rm -rf`, `rm -fr`, `rm -r -f`, `sudo rm -rf ...`), including inside `if`/`for`, subshells, `&`, `xargs`, `find -exec` and `bash -c`
 - `git push --force` / `-f` / `+branch` (`--force-with-lease` is allowed)
 - `curl ... | sh` style download-and-run
 - writes outside the project folder, including `../` and symlink escapes
-- writes to `.env*`, `*.pem`, `*.key`, `id_rsa*`, `.git/`, and `.claude/settings*.json` (so the agent cannot switch off its own guard)
+- writes to `.env*`, `*.pem`, `*.key`, `id_rsa*`, `.git/`, `.claude/settings*.json` and `.claude/hooks/` (so the agent cannot switch off or rewrite its own guard)
 
 Every decision, allow or block, is appended to `.claude/hooks/audit.log` (git-ignored).
 
@@ -74,7 +74,7 @@ Every decision, allow or block, is appended to `.claude/hooks/audit.log` (git-ig
    ```bash
    python -m pytest -q
    ```
-   Expected: `44 passed`.
+   Expected: `58 passed`.
 2. Fire the script by hand exactly as Claude Code does:
 
    ```bash
@@ -171,4 +171,4 @@ Skill = how to reason (procedure, loaded on demand). Hook = what must never happ
 
 ## What was tested where
 
-Tested in a cloud sandbox: the 44 hook tests pass (including running the script as a subprocess with JSON on stdin and checking exit codes, stderr and the audit log), and Claude Code picked up the `triage-playbook` skill from this folder and listed it with its description. The hook could not be checked inside a live Claude Code session there, because that sandbox's managed settings do not load project hooks. Nothing here has been run on your local install yet; the steps above are how you prove it.
+Tested in a cloud sandbox: the 58 hook tests pass (including running the script as a subprocess with JSON on stdin and checking exit codes, stderr and the audit log), and Claude Code picked up the `triage-playbook` skill from this folder and listed it with its description. The hook could not be checked inside a live Claude Code session there, because that sandbox's managed settings do not load project hooks. Nothing here has been run on your local install yet; the steps above are how you prove it.

@@ -14,13 +14,15 @@ you can prove the hook fired even when it allowed the call.
 
 Rules:
   Bash
-    - block `rm` with both a recursive and a force flag (rm -rf, rm -fr, rm -r -f, ...)
+    - block `rm` with both a recursive and a force flag (rm -rf, rm -fr, rm -r -f, ...),
+      also inside if/then, loops, subshells, `&`, xargs, find -exec and `bash -c`
     - block `git push --force` / `git push -f` (--force-with-lease is allowed)
     - block piping a download straight into a shell (curl ... | sh)
   Write / Edit / MultiEdit
     - block any path outside the project directory
     - block secrets (.env*, *.pem, *.key, id_rsa*) and anything under .git/
-    - block edits to .claude/settings*.json, so the agent cannot switch off its own guard
+    - block edits to .claude/settings*.json and .claude/hooks/, so the agent cannot
+      switch off or rewrite its own guard
 """
 
 from __future__ import annotations
@@ -45,9 +47,12 @@ PROTECTED_NAME_PATTERNS = [
 PROTECTED_RELATIVE = [
     re.compile(r"^\.git(/|$)"),
     re.compile(r"^\.claude/settings(\.local)?\.json$"),
+    re.compile(r"^\.claude/hooks/"),
 ]
 DOWNLOAD_TO_SHELL = re.compile(r"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b")
-SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||\n")
+# split on ; && || | & newlines, subshell parens and command substitution
+SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||&|\n|\$\(|`|\(|\)")
+SHELLS = {"sh", "bash", "zsh", "dash"}
 
 
 # --------------------------------------------------------------------------- Bash rules
@@ -73,21 +78,30 @@ def _segments(command: str) -> list[list[str]]:
 
 
 def _is_recursive_force_rm(tokens: list[str]) -> bool:
-    if Path(tokens[0]).name != "rm":
-        return False
-    recursive = force = False
-    for tok in tokens[1:]:
-        if tok == "--":
-            break
-        if tok in ("--recursive",):
-            recursive = True
-        elif tok == "--force":
-            force = True
-        elif tok.startswith("-") and not tok.startswith("--"):
-            flags = tok[1:]
-            recursive |= "r" in flags or "R" in flags
-            force |= "f" in flags
-    return recursive and force
+    """True if any bare `rm` token in this simple command has both -r and -f.
+
+    Scanning every token (not only the first) also catches rm behind shell
+    keywords and wrappers: `then rm -rf x`, `xargs rm -rf`, `find -exec rm -rf {} ;`,
+    `time rm -rf x`. A false positive such as `echo rm -rf` is blocked, which is
+    the safe direction for a guard.
+    """
+    for i, tok in enumerate(tokens):
+        if Path(tok).name != "rm":
+            continue
+        recursive = force = False
+        for arg in tokens[i + 1 :]:
+            if arg == "--":
+                break
+            if arg == "--recursive":
+                recursive = True
+            elif arg == "--force":
+                force = True
+            elif arg.startswith("-") and not arg.startswith("--"):
+                recursive |= "r" in arg[1:] or "R" in arg[1:]
+                force |= "f" in arg[1:]
+        if recursive and force:
+            return True
+    return False
 
 
 def _is_force_push(tokens: list[str]) -> bool:
@@ -108,6 +122,13 @@ def check_bash(command: str) -> str | None:
     if DOWNLOAD_TO_SHELL.search(command):
         return "Piping a download into a shell (curl | sh) is blocked. Download the script, review it, then run it."
     for tokens in _segments(command):
+        # `bash -c "rm -rf x"`: check the inner script too
+        if Path(tokens[0]).name in SHELLS and "-c" in tokens:
+            idx = tokens.index("-c") + 1
+            if idx < len(tokens):
+                inner = check_bash(tokens[idx])
+                if inner:
+                    return inner
         if _is_recursive_force_rm(tokens):
             return (
                 "Recursive force delete (rm -rf) is blocked by the project guard hook. "
