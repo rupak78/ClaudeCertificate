@@ -4,3 +4,4 @@ __pycache__/
 .claude/hooks/audit.log
 .claude/settings.local.json
 triage_mcp/triage.db
+logs/

@@ -235,3 +235,41 @@ Tested in a cloud sandbox, not on your computer:
 - Claude Code found the `triage-playbook` skill in this folder and listed its description.
 
 Not tested: the hook firing inside a live Claude Code session (the sandbox's managed settings do not load project hooks), the skill's answer quality on your triage prompts, and anything on your local install or with your own MCP server. The steps above are how you prove those.
+
+---
+
+## 4. `main.py`: the Agent SDK orchestration
+
+```bash
+python main.py ALERT-1002            # code routes, then the agent explains
+python main.py --all                 # all seven open alerts
+python main.py ALERT-1002 --no-agent # deterministic only, no model, no cost
+```
+
+**Setup:** `pip install -r requirements.txt` (adds `claude-agent-sdk`, which bundles the Claude Code runtime). Seed the database first (`python triage_mcp/seed_db.py`). Authentication: set `ANTHROPIC_API_KEY` in your shell (`$env:ANTHROPIC_API_KEY = "sk-ant-..."` in PowerShell). Never put the key in a file or commit it. If you are already logged in to Claude Code, the SDK uses that login instead.
+
+**Flow**
+1. `main.py` (orchestrator) reads severity and computes the pattern and the route **in code** (`triage_mcp/routing.py`).
+2. It starts the agent through `agent_harness.py` with: `setting_sources=["project"]` (loads the `triage-playbook` skill and the `pre_tool_guard.py` hook), only the two read-only `triage-sim` tools plus `Skill`, a programmatic `PreToolUse` hook that denies everything else, `max_turns` and `max_budget_usd` limits, and a JSON-schema output format.
+3. The agent gets the routed facts and returns `route_reason`, `differences`, `confidence`, `uncertainties` (plus echoes of severity and route).
+4. `validate_explanation()` checks the schema and that the agent did not change severity or route. If it fails, or the SDK call errors, a safe code-built explanation is used and the problem is printed.
+5. Result printed; one JSON line appended to `logs/triage_audit.jsonl` (git-ignored). The project hook logs separately to `.claude/hooks/audit.log`.
+
+**Expected** for `ALERT-1002`: `route=diagnostic_only (rule 2)`, `explanation from: agent`, a `route_reason` that says history suggests a false alarm and Diagnostic should verify. Wording varies run to run; severity, route and rule never do. With no login or key you see `explanation from: fallback` and `! agent output rejected / not used: agent call failed ...`, with the route unchanged.
+
+**Tests (no API key):** `python -m pytest -q tests/test_main.py` uses a fake agent runner: valid output is used; a changed route or severity, bad schema, exceptions and error results all fall back; the audit line is written; the SDK options are checked (read-only tools, strict MCP, guard hook denies `Bash`).
+
+### Concepts: what is what in this code
+
+| Concept | Here | Common mix-up |
+|---|---|---|
+| **Agent harness** | Claude Agent SDK + the Claude Code runtime it launches: tools, permissions, hooks, skills, MCP, context handling | The harness is not the model and not your `main.py` |
+| **Agentic loop** | Inside the SDK: model asks for a tool, harness runs it, result goes back, repeat until a final answer or a limit. You bound it with `max_turns` / `max_budget_usd` | You do not write the loop with the Agent SDK. (If you call the raw Messages API you do) |
+| **Agentic AI** | The model acting inside that loop, choosing tools and when to stop | "Agentic" describes behaviour (goal, tools, loop), not a separate model |
+| **Orchestrator** | `main.py`: fixes the order of steps and keeps decisions that must be deterministic in code | |
+
+**Design lessons to hold on to**
+- Severity and route are decisions with consequences, so they are code. The agent explains; it cannot change them, and `main.py` re-checks that. A prompt saying "never change the route" is a soft guard, the validator is the hard one.
+- This agent is deliberately thin. Honest note: because the facts are already computed, a single plain API call would explain them too. The agent loop earns its cost when the model must decide *which* tools to call and how many times (open-ended investigation). Here it can optionally re-check the pattern. Use a loop only when the path is not known in advance.
+- Hooks (`pre_tool_guard.py` via settings, and the in-process `_guard`) are deterministic and sit outside the model. `StructuredOutput` must be on the allow-list or the guard blocks the SDK's own result tool (we hit exactly that bug).
+- Model output is untrusted input: validate before use, and fall back safely.
