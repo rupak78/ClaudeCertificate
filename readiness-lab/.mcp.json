@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "YOUR_SERVER_NAME": {
+      "type": "stdio",
+      "command": "YOUR_COMMAND",
+      "args": ["YOUR_ARG_1"],
+      "env": {
+        "YOUR_TOKEN_VAR": "${YOUR_TOKEN_VAR}"
+      }
+    }
+  }
+}
