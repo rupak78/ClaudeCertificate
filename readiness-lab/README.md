@@ -201,6 +201,10 @@ Expected `rule` and `route` for the rest, from `--all`: 1001 rule 3, 1002 rule 2
 
 ### 3d. Your own MCP server
 
+**Registered:** `my-mcp` is an HTTP server on your machine at `http://127.0.0.1:3001/mcp` (no auth), already in `.mcp.json`. Start it first, or it shows as failed. It is the MCP reference "everything" server, so tools like `echo` exist. Verify: `claude mcp list` (approve it once in `claude`), `/mcp` shows **connected**, then ask: "Use my-mcp echo with message hello". Expected: `Echo: hello`.
+
+To add another server instead:
+
 `.mcp.example.json` has stdio and HTTP templates with placeholders. To connect yours, copy the entry you need into `.mcp.json` under `mcpServers` next to `triage-sim`, replace the `YOUR_*` values, and keep any token in an environment variable (`${YOUR_TOKEN_VAR}`), never in the file. Or let the CLI write it:
 
 ```bash

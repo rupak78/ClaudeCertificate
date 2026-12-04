@@ -1,10 +1,18 @@
-{
-  "mcpServers": {
-    "triage-sim": {
-      "type": "stdio",
-      "command": "${TRIAGE_PYTHON:-python3}",
-      "args": ["triage_mcp/server.py"],
-      "env": {}
-    }
-  }
+﻿{
+    "mcpServers":  {
+                       "triage-sim":  {
+                                          "type":  "stdio",
+                                          "command":  "${TRIAGE_PYTHON:-python3}",
+                                          "args":  [
+                                                       "triage_mcp/server.py"
+                                                   ],
+                                          "env":  {
+
+                                                  }
+                                      },
+                       "my-mcp":  {
+                                      "type":  "http",
+                                      "url":  "http://127.0.0.1:3001/mcp"
+                                  }
+                   }
 }
