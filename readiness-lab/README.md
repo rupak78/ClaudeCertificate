@@ -121,7 +121,7 @@ triage_mcp/
   triage.py     command line that runs the whole pipeline without a model
 ```
 
-**Database** (`triage_mcp/triage.db`, git-ignored): table `alerts` (type, service, severity, `fired_at`, `status` resolved or open, confirmed `outcome`, `is_false_positive`, `root_cause`) and table `telemetry` (samples for the 2 hours before each alert, every 5 minutes, linked by `alert_id`; a NULL value is a gap). There are 23 resolved alerts as history and 7 open alerts to triage.
+**Database** (`triage_mcp/triage.db`, git-ignored): table `alerts` (type, service, severity, `fired_at`, `status` resolved or open, confirmed `outcome`, `is_false_positive`, `root_cause`) and table `telemetry` (samples for the 2 hours before each alert, every 5 minutes, linked by `alert_id`; a NULL value is a gap). There are 24 resolved alerts as history and 7 open alerts to triage.
 
 **Where the code ends and the model starts**
 - Code: severity (stored on the alert, set upstream), pattern matching, routing.
@@ -152,7 +152,7 @@ Missing data never falls through: `None`, NaN, a wrong type, a failed tool and a
 ### 3b. Run it without any model (start here)
 
 ```bash
-python triage_mcp/seed_db.py                   # Seeded .../triage.db: {'resolved_alerts': 23, 'open_alerts': 7, 'telemetry_samples': ...}
+python triage_mcp/seed_db.py                   # Seeded .../triage.db: {'resolved_alerts': 24, 'open_alerts': 7, 'telemetry_samples': ...}
 python -m triage_mcp.triage --list             # the 7 open alerts and what each one demonstrates
 python -m triage_mcp.triage ALERT-1002         # one alert, end to end
 python -m triage_mcp.triage --all              # all seven, so you see every route

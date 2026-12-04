@@ -110,7 +110,10 @@ def test_symlink_escape_blocked(tmp_path):
     proj = tmp_path / "proj"
     outside.mkdir()
     proj.mkdir()
-    (proj / "link").symlink_to(outside)
+    try:
+        (proj / "link").symlink_to(outside)
+    except OSError:
+        pytest.skip("cannot create symlinks here (Windows needs Developer Mode or admin)")
     assert guard.evaluate(write(proj / "link" / "x.txt"), proj) is not None
 
 
