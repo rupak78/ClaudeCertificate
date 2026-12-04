@@ -105,7 +105,7 @@ def test_harness_options_shape():
     pytest.importorskip("claude_agent_sdk")
     import agent_harness as h
     o = h.build_options()
-    assert o.setting_sources == ["project"] and o.tools == ["Skill"]
+    assert o.setting_sources == [] and o.tools == ["Skill"]   # no settings.json is read
     assert set(o.mcp_servers) == {"triage-sim"} and o.strict_mcp_config
     assert all(t.startswith("mcp__triage-sim__") or t in ("Skill", "StructuredOutput") for t in o.allowed_tools)
     assert o.max_turns and o.max_budget_usd
@@ -113,3 +113,10 @@ def test_harness_options_shape():
     deny = asyncio.run(guard({"tool_name": "Bash"}, None, None))
     assert deny["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert asyncio.run(guard({"tool_name": "Skill"}, None, None)) == {}
+    assert o.skills == ["triage-lab:triage-playbook"] and o.plugins[0]["path"].endswith(".claude")
+    # the script hook's rules are enforced in code too: even an allowed tool name is checked
+    rm = {"tool_name": "mcp__triage-sim__get_pattern_summary", "tool_input": {}}
+    assert asyncio.run(guard(rm, None, None)) == {}
+    assert asyncio.run(guard({"tool_name": "Bash", "tool_input": {"command": "rm -rf x"}}, None, None))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    import agent_harness
+    assert agent_harness.project_guard.evaluate({"tool_name": "Bash", "tool_input": {"command": "rm -rf x"}}, agent_harness.LAB)

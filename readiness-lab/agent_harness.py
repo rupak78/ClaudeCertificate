@@ -15,11 +15,22 @@ This file imports the SDK, so main.py imports it lazily. Tests never call it.
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 from pathlib import Path
 from typing import Any
 
 LAB = Path(__file__).resolve().parent
+
+# The skill lives in .claude/skills/, so interactive Claude Code finds it too. For the SDK we load that
+# same folder as a local PLUGIN (see .claude/.claude-plugin/plugin.json), which needs no settings file.
+PLUGIN_DIR = LAB / ".claude"
+
+# Reuse the exact rules of the project hook script (rm -rf, writes outside the project, secrets ...)
+# by importing its evaluate() function, so the script hook and the in-code hook cannot drift apart.
+_spec = importlib.util.spec_from_file_location("pre_tool_guard", LAB / ".claude" / "hooks" / "pre_tool_guard.py")
+project_guard = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(project_guard)
 
 # Read-only tools the agent may use. Everything else is denied (see _guard).
 ALLOWED_TOOLS = [
@@ -68,22 +79,32 @@ def build_options(max_turns: int = 6, max_budget_usd: float = 0.50, model: str |
         that is not on the read-only allow-list. Deterministic, outside the model.
         """
         tool = input_data.get("tool_name", "")
-        if tool in ALLOWED_TOOLS:
+        reason = None
+        if tool not in ALLOWED_TOOLS:
+            reason = f"{tool} is not on the read-only allow-list for triage"
+        else:  # same rules as .claude/hooks/pre_tool_guard.py
+            reason = project_guard.evaluate(input_data, LAB)
+        if reason is None:
             return {}
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
-                "permissionDecisionReason": f"{tool} is not on the read-only allow-list for triage",
+                "permissionDecisionReason": reason,
             }
         }
 
     return ClaudeAgentOptions(
         cwd=str(LAB),
         system_prompt=SYSTEM_PROMPT,
-        # Load .claude/ from this project: the triage-playbook SKILL and the
-        # PreToolUse hook in settings.json. Without this the SDK loads neither.
-        setting_sources=["project"],
+        # Everything below is configured HERE, in code. [] = SDK isolation mode: no
+        # settings.json is read (project, local or user), so the run does not depend on
+        # whatever .claude/ settings are on the machine.
+        setting_sources=[],
+        # Skill: shipped as a local plugin (the .claude folder of this project) and enabled
+        # by name here. Plugin skills are named "<plugin>:<skill>".
+        plugins=[{"type": "local", "path": str(PLUGIN_DIR)}],
+        skills=["triage-lab:triage-playbook"],
         # Built-in tools: only Skill. No Bash, Write, Edit... (least privilege).
         tools=["Skill"],
         # MCP: define triage-sim explicitly and ignore .mcp.json (strict), so the
