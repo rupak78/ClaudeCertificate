@@ -1,0 +1,22 @@
+{
+  "_comment": "Template for your own existing MCP server. Copy the entry you need into .mcp.json under mcpServers, replace the YOUR_* values, and delete this _comment. Never put a token value here; ${VAR} is read from your shell.",
+  "stdio_example": {
+    "mcpServers": {
+      "YOUR_SERVER_NAME": {
+        "type": "stdio",
+        "command": "YOUR_COMMAND",
+        "args": ["YOUR_ARG_1"],
+        "env": { "YOUR_TOKEN_VAR": "${YOUR_TOKEN_VAR}" }
+      }
+    }
+  },
+  "http_example": {
+    "mcpServers": {
+      "YOUR_SERVER_NAME": {
+        "type": "http",
+        "url": "https://YOUR_HOST/mcp",
+        "headers": { "Authorization": "Bearer ${YOUR_TOKEN_VAR}" }
+      }
+    }
+  }
+}

@@ -1,12 +1,10 @@
 {
   "mcpServers": {
-    "YOUR_SERVER_NAME": {
+    "triage-sim": {
       "type": "stdio",
-      "command": "YOUR_COMMAND",
-      "args": ["YOUR_ARG_1"],
-      "env": {
-        "YOUR_TOKEN_VAR": "${YOUR_TOKEN_VAR}"
-      }
+      "command": "${TRIAGE_PYTHON:-python3}",
+      "args": ["triage_mcp/server.py"],
+      "env": {}
     }
   }
 }

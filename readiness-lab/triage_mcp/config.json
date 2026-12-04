@@ -1,0 +1,8 @@
+{
+  "window_days": 180,
+  "min_similarity": 0.6,
+  "min_match_count": 5,
+  "false_positive_rate_threshold": 0.5,
+  "high_severities": ["high", "critical"],
+  "known_severities": ["low", "medium", "high", "critical"]
+}

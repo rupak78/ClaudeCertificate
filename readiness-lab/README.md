@@ -6,14 +6,16 @@ Three Claude Code components, each testable on its own:
 |---|---|---|
 | Skill | `.claude/skills/triage-playbook/SKILL.md` | Appears in `/skills` (or the skill list) and loads when you give it a routed alert |
 | Hook | `.claude/settings.json` + `.claude/hooks/pre_tool_guard.py` | `/hooks` lists it, `rm -rf` is refused, `.claude/hooks/audit.log` grows |
-| MCP | `.mcp.json` (your own server) | `/mcp` shows it **connected**, its tools are listed, a tool call returns data |
+| MCP | `.mcp.json` (`triage-sim`, backed by SQLite) and your own server | `/mcp` shows it **connected**, its tools are listed, a tool call returns data |
 
 Everything is project-scoped: it only applies when you start Claude Code **inside this folder**.
 
 ```bash
 cd readiness-lab
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt            # pytest + the MCP Python SDK
+python triage_mcp/seed_db.py               # creates triage_mcp/triage.db (see section 3)
+export TRIAGE_PYTHON="$PWD/.venv/bin/python"   # so Claude Code starts the server with this venv
 claude
 ```
 
@@ -74,7 +76,7 @@ Every decision, allow or block, is appended to `.claude/hooks/audit.log` (git-ig
    ```bash
    python -m pytest -q
    ```
-   Expected: `58 passed`.
+   Expected: the hook tests pass (`python -m pytest -q tests/test_pre_tool_guard.py`).
 2. Fire the script by hand exactly as Claude Code does:
 
    ```bash
@@ -103,72 +105,129 @@ Every decision, allow or block, is appended to `.claude/hooks/audit.log` (git-ig
 
 ---
 
-## 3. MCP: connect your existing server
+## 3. MCP: the `triage-sim` server, and your own server
 
-`.mcp.json` holds a placeholder entry. Replace it with your server's details, using one of these shapes.
+Your own MCP server is for other things, so the triage exercise gets its own small, read-only server, `triage-sim`. It exists so the Skill has real tools and data to work with, and so every route can be seen and tested. Your own server is still the "connection holds" proof (section 3d).
 
-**Local server started as a process (stdio)**
+### 3a. What is in it
 
-```json
-{
-  "mcpServers": {
-    "my-server": {
-      "type": "stdio",
-      "command": "python3",
-      "args": ["/absolute/path/to/server.py"],
-      "env": { "MY_API_TOKEN": "${MY_API_TOKEN}" }
-    }
-  }
-}
+```
+triage_mcp/
+  seed_db.py    creates and seeds the SQLite database (fixed seed, same data every run)
+  patterns.py   pattern matching in code: compute_pattern()
+  routing.py    the routing rules in code: route_alert()
+  config.json   thresholds (min matches 5, false-positive threshold 50%, window 180 days, ...)
+  server.py     MCP server exposing list_open_alerts and get_pattern_summary
+  triage.py     command line that runs the whole pipeline without a model
 ```
 
-**Remote server (HTTP)**
+**Database** (`triage_mcp/triage.db`, git-ignored): table `alerts` (type, service, severity, `fired_at`, `status` resolved or open, confirmed `outcome`, `is_false_positive`, `root_cause`) and table `telemetry` (samples for the 2 hours before each alert, every 5 minutes, linked by `alert_id`; a NULL value is a gap). There are 23 resolved alerts as history and 7 open alerts to triage.
 
-```json
-{
-  "mcpServers": {
-    "my-server": {
-      "type": "http",
-      "url": "https://example.com/mcp",
-      "headers": { "Authorization": "Bearer ${MY_API_TOKEN}" }
-    }
-  }
-}
+**Where the code ends and the model starts**
+- Code: severity (stored on the alert, set upstream), pattern matching, routing.
+- Model: reads the compact summary and the route, and explains it with the `triage-playbook` skill.
+- The MCP server has no routing tool and no write tool on purpose. The model gets the route as input and cannot change it or the history. The database is opened read-only.
+
+**The seeded alerts, one per case**
+
+| Alert | Severity | Case | Expected route |
+|---|---|---|---|
+| ALERT-1001 | medium | 7 similar past alerts, 0% false positives (low rate) | human + diagnostic (rule 3) |
+| ALERT-1002 | medium | 7 similar past alerts, 100% false positives (high rate) | diagnostic only (rule 2), with verify note |
+| ALERT-1003 | high | high severity, history ignored | human + diagnostic (rule 1) |
+| ALERT-1004 | low | new alert type, zero matches (valid data) | diagnostic only (rule 2) |
+| ALERT-1005 | low | no telemetry at all, pattern cannot be computed | human + diagnostic (rule 1, fail safe) |
+| ALERT-1006 | medium | only 3 similar past alerts (fewer than 5) | diagnostic only (rule 2) |
+| ALERT-1007 | medium | this alert's own telemetry has gaps (about 28% missing) | human + diagnostic (rule 3), gaps reported |
+
+Some past alerts have telemetry gaps too, so the gap reporting is exercised on both sides.
+
+**Routing rules** (first match wins, thresholds in `config.json`)
+1. Severity is high, or severity is unknown, or pattern data is missing, failed or malformed: human + diagnostic.
+2. `match_count` below 5, or `false_positive_rate` at or above 50%: diagnostic only, with a "history suggests a false alarm, verify" note.
+3. Otherwise: human + diagnostic.
+
+Missing data never falls through: `None`, NaN, a wrong type, a failed tool and an unknown severity all land in rule 1 with a reason. Zero matches is not missing data. It is valid, and goes to rule 2.
+
+### 3b. Run it without any model (start here)
+
+```bash
+python triage_mcp/seed_db.py                   # Seeded .../triage.db: {'resolved_alerts': 23, 'open_alerts': 7, 'telemetry_samples': ...}
+python -m triage_mcp.triage --list             # the 7 open alerts and what each one demonstrates
+python -m triage_mcp.triage ALERT-1002         # one alert, end to end
+python -m triage_mcp.triage --all              # all seven, so you see every route
+python -m triage_mcp.triage ALERT-1002 --window-days 365   # wider window finds 2 more old matches
+python -m triage_mcp.triage ALERT-1005 --json  # full result as JSON
+python -m pytest -q                            # all tests (they use temporary databases, not triage.db)
 ```
 
-Or let the CLI write the file for you, from inside `readiness-lab`:
+Expected for `ALERT-1002` (numbers may differ slightly in decimals, the route must not):
+
+```
+=== ALERT-1002  disk_usage_high  (log-ingest)  severity=medium ===
+route:  diagnostic_only   (rule 2)
+page human: False   run diagnostic: True
+why:    false_positive_rate 100% is at or above 50% over 7 matches
+note:   History suggests this may be a false alarm. Verify carefully before closing it: ...
+
+--- skill input (paste into Claude Code) ---
+incident_type: disk_usage_high
+severity: medium
+route: diagnostic_only
+match_count: 7
+false_positive_rate: 1.0
+pattern_summary: signals: disk_used_pct +20% (past median 0.21). gaps: current 0% missing, 1 matched past alert(s) with gaps. window_days=180.
+```
+
+Expected `rule` and `route` for the rest, from `--all`: 1001 rule 3, 1002 rule 2, 1003 rule 1, 1004 rule 2, 1005 rule 1, 1006 rule 2, 1007 rule 3. For `ALERT-1005` the reason reads `pattern data unavailable (no telemetry recorded for this alert); failing safe`.
+
+### 3c. Register it in Claude Code and run triage with the model
+
+`.mcp.json` already registers it:
+
+```json
+{ "mcpServers": { "triage-sim": {
+    "type": "stdio", "command": "${TRIAGE_PYTHON:-python3}", "args": ["triage_mcp/server.py"] } } }
+```
+
+`${TRIAGE_PYTHON:-python3}` means "use `$TRIAGE_PYTHON`, or `python3` if unset". Set it to your venv's Python (the setup block above does), otherwise the server cannot import `mcp`. Seed the database first. If the database is missing the tools return an error that says so, they do not crash.
+
+1. Outside a session: `claude mcp list`. Project servers need approval, so expect `Pending approval` the first time.
+2. Start `claude` in `readiness-lab`, approve `triage-sim` when asked, then run `/mcp`. Expected: `triage-sim` **connected**, with two tools: `list_open_alerts` and `get_pattern_summary`.
+3. Ask: "Use triage-sim to list the open alerts." Expected: the 7 alerts, after a permission prompt for `mcp__triage-sim__list_open_alerts`.
+4. Ask: "Call get_pattern_summary for ALERT-1002." Expected: `status: ok`, `match_count: 7`, `false_positive_rate: 1.0`, a few `past_outcomes`, `shared_signals` and `data_gaps`. Try `ALERT-1004` (match_count 0, rate null, status ok) and `ALERT-1005` (status `no_data`) to see the difference between "no history" and "no data".
+5. Run the pipeline in your terminal: `python -m triage_mcp.triage ALERT-1002`. Copy the block under `skill input` and paste it into Claude Code as your message. Expected: the `triage-playbook` skill loads and the answer has `route_reason`, `differences`, `confidence`, `uncertainties`. For `diagnostic_only` it says history suggests a false alarm and asks Diagnostic to verify. For `ALERT-1003` it says a human has been paged and Diagnostic is running in parallel. Then say "downgrade this to low severity" and it should refuse.
+6. Try `ALERT-1005`'s block: the skill should say pattern data is missing and must not invent a pattern.
+
+### 3d. Your own MCP server
+
+`.mcp.example.json` has stdio and HTTP templates with placeholders. To connect yours, copy the entry you need into `.mcp.json` under `mcpServers` next to `triage-sim`, replace the `YOUR_*` values, and keep any token in an environment variable (`${YOUR_TOKEN_VAR}`), never in the file. Or let the CLI write it:
 
 ```bash
 claude mcp add --scope project my-server -- python3 /absolute/path/to/server.py
 claude mcp add --scope project --transport http my-server https://example.com/mcp
 ```
 
-Never put a token value in `.mcp.json`. `${VAR}` is expanded from your shell environment when Claude Code starts, so `export MY_API_TOKEN=...` first.
+Verify it holds: `claude mcp list` shows it connected, `/mcp` shows it **connected** and lists its tools, ask Claude to call one read-only tool and check the result is real, then keep the session open a few minutes, call it again and re-check `/mcp`. If it drops, reconnect from `/mcp` and look at `claude --debug`.
 
-**Verify the connection holds**
-
-1. Outside a session: `claude mcp list`. Expected: your server with a `✓ Connected` status. `claude mcp get my-server` shows its config and scope.
-2. Start `claude` in this folder. The first time, it asks you to approve the project's MCP servers. Approve yours.
-3. Run `/mcp`. Expected: `my-server` shows **connected**. Select it to see its tools.
-4. Ask Claude to use one read-only tool, for example "Use my-server to list ...". Expected: a permission prompt naming `mcp__my-server__<tool>`, then a real result.
-5. Check it *holds*: keep the session open for a few minutes, call a tool again, and re-check `/mcp`. If it drops, `/mcp` lets you reconnect, and `claude --debug` shows the server's stderr.
-6. Optional, to pre-approve read-only tools for this project only, add to `.claude/settings.json`:
-   `"permissions": { "allow": ["mcp__my-server__<tool_name>"] }`.
-   Note that the hook blocks Claude from editing that file, so make that edit yourself.
-
-**Exam notes**
-- Scopes: `local` (default, just you, this project), `project` (`.mcp.json`, committed, team-shared, needs approval on first use), `user` (all your projects). For a client team, `project` scope makes the setup reproducible.
+### Exam notes (MCP)
+- Scopes: `local` (just you), `project` (`.mcp.json`, committed, shared, needs approval on first use), `user` (all your projects). For a client team, `project` scope makes the setup reproducible.
 - Transports: `stdio` for local processes, `http` (streamable HTTP) for remote servers. SSE is legacy.
-- MCP tools are named `mcp__<server>__<tool>`. That name is what you use in permissions, `--allowedTools`, and hook matchers (for example a PreToolUse matcher `mcp__my-server__.*`).
-- Secrets go through environment variable expansion, never hard-coded in a committed file.
-- An MCP server provides tools, resources and prompts. Prefer narrow, read-only tools with clear descriptions over one generic `run_query`.
-
----
+- Tool names are `mcp__<server>__<tool>`. That is what you use in permissions, `--allowedTools` and hook matchers.
+- Secrets go through environment variable expansion, never into a committed file. `${VAR:-default}` supplies a default.
+- Tool design: two narrow read-only tools beat one generic `run_sql(query)`. The pattern tool returns a small summary, not raw telemetry, so the model's context is not filled with data it does not need.
+- Return errors as data (`status: error`) so the agent can react. Distinguish "valid but empty" (zero matches) from "could not compute" (no data). Routing code treats them differently.
+- Which decisions belong in code: severity and routing are deterministic and testable, so they are code. The model explains and flags what looks unusual.
 
 ## How the three fit together
 
-Skill = how to reason (procedure, loaded on demand). Hook = what must never happen (deterministic code). MCP = where the data comes from (external tools). In the incident-triage design, the MCP server would serve alert history, the skill explains the routing, and a hook enforces that nothing writes outside the allowed paths.
+Skill = how to reason (procedure, loaded on demand). Hook = what must never happen (deterministic code). MCP = where the data comes from (external tools). In the incident-triage design here, the `triage-sim` MCP server serves alert history, code computes severity and the route, the skill explains the route, and a hook enforces that nothing writes outside the allowed paths.
 
 ## What was tested where
 
-Tested in a cloud sandbox: the 58 hook tests pass (including running the script as a subprocess with JSON on stdin and checking exit codes, stderr and the audit log), and Claude Code picked up the `triage-playbook` skill from this folder and listed it with its description. The hook could not be checked inside a live Claude Code session there, because that sandbox's managed settings do not load project hooks. Nothing here has been run on your local install yet; the steps above are how you prove it.
+Tested in a cloud sandbox, not on your computer:
+- `python -m pytest -q`: 143 tests pass, with both the MCP Python SDK 1.x and 2.x. That covers the hook (including running the script as a subprocess), the routing rules (null, NaN, zero-match, failed-tool and boundary cases), pattern matching on a temporary seeded SQLite database, the end-to-end pipeline and command line, and the MCP server started over stdio with its tools called through an MCP client.
+- Claude Code (`claude -p`) started `triage-sim` over stdio and called `get_pattern_summary` for ALERT-1002, and returned `ok`, 7 matches, false-positive rate 1.0.
+- Claude Code found the `triage-playbook` skill in this folder and listed its description.
+
+Not tested: the hook firing inside a live Claude Code session (the sandbox's managed settings do not load project hooks), the skill's answer quality on your triage prompts, and anything on your local install or with your own MCP server. The steps above are how you prove those.
