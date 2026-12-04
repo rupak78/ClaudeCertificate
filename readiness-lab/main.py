@@ -102,6 +102,7 @@ async def triage_with_agent(
     runner: AgentRunner | None,
     con=None,
     audit_path: Path | None = None,
+    engine: str = "agent",
 ) -> dict:
     """Full flow for one alert. runner=None means no agent (deterministic only)."""
     con = con or connect()
@@ -132,7 +133,7 @@ async def triage_with_agent(
         "alert_id": alert_id, "severity": severity, "route": route,
         "rule": result["routing"]["rule"], "page_human": result["routing"]["page_human"],
         "run_diagnostic": result["routing"]["run_diagnostic"],
-        "explanation": explanation, "explanation_source": source, "validation_problems": problems,
+        "engine": "none" if runner is None else engine, "explanation": explanation, "explanation_source": source, "validation_problems": problems,
     }
     # 4. AUDIT: one JSON line per alert (what code decided, what the agent said, what was rejected).
     write_audit({"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **final, "agent_meta": meta},
@@ -144,7 +145,7 @@ def render_final(f: dict) -> str:
     e = f["explanation"]
     lines = [
         f"=== {f['alert_id']}  severity={f['severity']}  route={f['route']} (rule {f['rule']}) ===",
-        f"page human: {f['page_human']}   run diagnostic: {f['run_diagnostic']}   explanation from: {f['explanation_source']}",
+        f"page human: {f['page_human']}   run diagnostic: {f['run_diagnostic']}   explanation from: {f['explanation_source']} (engine: {f['engine']})",
         f"route_reason: {e['route_reason']}",
         "differences: " + ("; ".join(e["differences"]) or "none found"),
         f"confidence: {e['confidence']}, {e['confidence_why']}",
@@ -160,6 +161,11 @@ async def amain(argv: list[str] | None = None, runner: AgentRunner | None = None
     ap.add_argument("alert_id", nargs="?")
     ap.add_argument("--all", action="store_true", help="triage every open alert")
     ap.add_argument("--no-agent", action="store_true", help="skip the model; print the deterministic fallback")
+    ap.add_argument("--engine", choices=["agent", "client"], default="agent",
+                    help="agent = Claude Agent SDK (loop + harness); client = one Messages API call (needs ANTHROPIC_API_KEY)")
+    ap.add_argument("--model", help="model id for the client engine (default: TRIAGE_MODEL or claude-sonnet-5-5)")
+    ap.add_argument("--price-in", type=float, help="USD per million input tokens, for the client cost estimate")
+    ap.add_argument("--price-out", type=float, help="USD per million output tokens, for the client cost estimate")
     ap.add_argument("--max-turns", type=int, default=6)
     ap.add_argument("--max-budget-usd", type=float, default=0.50)
     args = ap.parse_args(argv)
@@ -171,6 +177,17 @@ async def amain(argv: list[str] | None = None, runner: AgentRunner | None = None
 
     if args.no_agent:
         runner = None
+    elif runner is None and args.engine == "client":
+        from client_harness import MissingApiKey, require_key, run_client  # no loop, no harness
+
+        try:
+            require_key()  # fail early and clearly; the agent engine is unaffected
+        except MissingApiKey as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+        async def runner(prompt: str) -> dict:
+            return await run_client(prompt, model=args.model, price_in=args.price_in, price_out=args.price_out)
     elif runner is None:
         from agent_harness import run_agent  # lazy: SDK only needed for a real run
 
@@ -178,7 +195,7 @@ async def amain(argv: list[str] | None = None, runner: AgentRunner | None = None
             return await run_agent(prompt, max_turns=args.max_turns, max_budget_usd=args.max_budget_usd)
 
     for alert_id in ids:
-        print(render_final(await triage_with_agent(alert_id, runner, con)), end="\n\n")
+        print(render_final(await triage_with_agent(alert_id, runner, con, engine=args.engine)), end="\n\n")
     return 0
 
 

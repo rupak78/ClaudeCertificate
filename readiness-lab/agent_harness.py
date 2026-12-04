@@ -151,6 +151,7 @@ async def run_agent(prompt: str, **option_kwargs) -> dict:
             "is_error": result.is_error,
             "subtype": result.subtype,
             "num_turns": result.num_turns,
+            "usage": result.usage,  # tokens, summed over every model call in the loop
             "total_cost_usd": result.total_cost_usd,
             "terminal_reason": result.terminal_reason,
             "tools_used": tools_used,

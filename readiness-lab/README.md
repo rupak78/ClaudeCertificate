@@ -273,3 +273,31 @@ python main.py ALERT-1002 --no-agent # deterministic only, no model, no cost
 - This agent is deliberately thin. Honest note: because the facts are already computed, a single plain API call would explain them too. The agent loop earns its cost when the model must decide *which* tools to call and how many times (open-ended investigation). Here it can optionally re-check the pattern. Use a loop only when the path is not known in advance.
 - Config lives in SDK options, not in machine settings: `main.py` behaves the same wherever it runs. Interactive `claude` in this folder still uses `.claude/settings.json`. Hooks (the in-process `_guard`, which reuses `pre_tool_guard.py`'s rules) are deterministic and sit outside the model. `StructuredOutput` must be on the allow-list or the guard blocks the SDK's own result tool (we hit exactly that bug).
 - Model output is untrusted input: validate before use, and fall back safely.
+
+---
+
+## 5. Two engines: Agent SDK vs client SDK
+
+```bash
+python main.py ALERT-1002                    # --engine agent (default): Claude Agent SDK
+python main.py ALERT-1002 --engine client    # one Messages API call (anthropic package)
+python main.py ALERT-1002 --engine client --model <model-id> --price-in <usd per M> --price-out <usd per M>
+```
+
+The client engine needs `ANTHROPIC_API_KEY` (the Claude Code login does **not** work for the `anthropic` package). Without it, `--engine client` stops with a clear message and exit code 2; the agent engine is unaffected. The model comes from `--model`, then `TRIAGE_MODEL`, then the default in `client_harness.py`. Token counts are always logged; dollar cost is only estimated if you supply prices (`--price-in/--price-out` or `TRIAGE_PRICE_IN/OUT`, USD per million tokens), because prices change and are not hard-coded.
+
+| | Agent SDK (`agent_harness.py`) | Client SDK (`client_harness.py`) |
+|---|---|---|
+| Who runs the loop | The SDK harness | Nobody: there is no loop |
+| Model calls | 1 or more (4 turns in my test run) | Exactly 1 |
+| Facts reach the model by | The prompt, plus optional tool calls to `triage-sim` | The prompt only (code already fetched them) |
+| Skill | Loaded as a plugin, on demand | You read `SKILL.md` and use it as the system prompt |
+| Structured output | SDK `output_format` | Forced `record_explanation` tool call (never executed) |
+| Hooks, permissions, MCP | Provided by the harness | Not needed: no tools run |
+| Output check and fallback | `validate_explanation` + fallback | Same code |
+| Code size (non-comment lines) | 125 | 94 |
+| Auth | Claude login or API key | API key only |
+
+**Measured here (Agent engine, ALERT-1002, your Claude login):** 4 turns, about 6.2k input tokens (most from cache) and 676 output tokens, $0.013 as reported by the SDK. The client engine was **not run**: there is no API key on this machine. Expect it to use fewer input tokens, because it sends only the playbook and the facts in one call, with no tool list or skill machinery. Run both on the same alert, then compare `agent_meta` in `logs/triage_audit.jsonl` (`usage`, `num_turns`, `total_cost_usd`). Do not trust my expectation until you have the numbers.
+
+**Which to use:** fixed steps with the facts already in hand (this triage) fit the client SDK. Open-ended investigation, where the model chooses tools and how many, fits the Agent SDK. A client call is not always cheaper: a hand-written loop with many calls can cost more than the Agent SDK. Cost follows the number of model calls and the context you send.

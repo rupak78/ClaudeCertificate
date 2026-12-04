@@ -2,3 +2,4 @@
 mcp>=1.2
 pytest>=8
 claude-agent-sdk>=0.2
+anthropic>=0.40
