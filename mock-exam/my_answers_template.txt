@@ -1,0 +1,4 @@
+# Copy to my_answers.txt and fill in. One line per question: number then letter.
+1 
+2 
+3 
